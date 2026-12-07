@@ -1,211 +1,110 @@
-"""
-training/train.py
-=================
-JOB OF THIS FILE: train OUR from-scratch MLP (the engine) and measure it.
-
-The loop is always the same 4 steps (this is the heart of the whole project):
-
-    1. forward pass   : push a batch of images through the network -> scores
-    2. loss           : cross-entropy says how wrong the scores are
-    3. backward pass  : loss.backward() fills .grad of every weight (chain rule)
-    4. optimizer step : SGD / Adam nudges each weight against its gradient
-    (+ zero the old gradients first, otherwise they pile up)
-
-Run examples (from inside the training/ folder):
-    python train.py --task mnist                  # both SGD and Adam on MNIST
-    python train.py --task chars --optimizer adam
-    python train.py --task writers
-
-Output: report/our_mlp_<task>.csv   <- results_table.py already reads this file
-        report/our_loss_<task>.png, report/our_confusion_<task>.png
-"""
-
-import sys
 import time
-import argparse
-from pathlib import Path
-
+import cv2
+import matplotlib
+matplotlib.use("Agg")    # save charts without popup windows
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-from sklearn.metrics import accuracy_score, precision_recall_fscore_support, confusion_matrix
+from sklearn.metrics import accuracy_score, confusion_matrix, precision_recall_fscore_support
+from load_data import ROOT, add_to_path, load_mnist, load_own_data
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))                    # so "import engine..." works from anywhere
-from load_data import get_task_data, SEED        # same folder
+engineDir = add_to_path("tensor.py", package=True)
+engine = __import__(engineDir.name)
 
-# ============================================================================
-# ENGINE ADAPTER  (the ONLY place that touches the engine's names)
-# ----------------------------------------------------------------------------
-# The engine is being written by your friend. I don't know her exact names yet,
-# so I assumed the most natural ones from the roadmap. If anything differs,
-# fix it HERE and nothing else in this file or in generalization needs to change.
-#
-#   engine/tensor.py : Tensor(data)  with .data (numpy), .grad, .backward()
-#   engine/layers.py : MLP(n_in, n_hidden, n_out)
-#                        model(Tensor) -> Tensor of scores (logits)
-#                        model.parameters() -> list of Tensors (weights/biases)
-#   engine/loss.py   : cross_entropy(logits_tensor, labels_numpy_int_array) -> scalar Tensor
-#   engine/optim.py  : SGD(params, lr) , Adam(params, lr)
-#                        both have .zero_grad() and .step()
-# ============================================================================
-from engine.tensor import Tensor
-from engine.layers import MLP
-from engine.loss import cross_entropy
-from engine.optim import SGD, Adam
-
-# same hyper-parameters as pytorch_mlp.py, so the comparison is fair
-EPOCHS = 20
-BATCH_SIZE = 64
-HIDDEN = 128
+EPOCHS, BATCH_SIZE, HIDDEN, SEED = 20, 64, 128, 42
 LEARNING_RATES = {"SGD": 0.1, "Adam": 0.001}
 
-REPORT_DIR = ROOT / "report"
+
+def augment_batch(X, rng):
+    # a new random "writing style" every time: tilt, size, slant, position, pen thickness
+    out = np.empty_like(X)
+    for i, flat in enumerate(X):
+        M = cv2.getRotationMatrix2D((14, 14), rng.uniform(-12, 12), rng.uniform(0.85, 1.15))
+        shear = rng.uniform(-0.2, 0.2)
+        M[0] += shear * M[1]
+        M[0, 2] += rng.uniform(-2, 2) - shear * 14
+        M[1, 2] += rng.uniform(-2, 2)
+        img = cv2.warpAffine(flat.reshape(28, 28), M, (28, 28))
+        r = rng.random()
+        if r < 0.2:
+            img = cv2.dilate(img, np.ones((2, 2), np.uint8))       # thicker pen
+        elif r < 0.3:
+            img = 0.5 * img + 0.5 * cv2.erode(img, np.ones((2, 2), np.uint8))   # thinner pen
+        out[i] = img.reshape(-1)
+    return out
 
 
-# ============================================================================
-# TRAINING
-# ============================================================================
-def train_model(X_train, y_train, num_classes, optimizer_name="Adam",
-                epochs=EPOCHS, batch_size=BATCH_SIZE, hidden=HIDDEN, verbose=True):
-    """
-    Trains a fresh MLP (784 -> hidden -> num_classes) and returns
-    (model, per_epoch_losses, training_time_in_seconds).
-
-    num_classes is the ONLY thing that changes between tasks:
-        MNIST 10 | characters 36 | writers = number of writers
-    """
-    np.random.seed(SEED)                       # same start weights every run (if engine uses np.random)
-    rng = np.random.default_rng(SEED)          # controls batch shuffling
-
-    model = MLP(784, hidden, num_classes)
-    params = model.parameters()
-    optimizer = SGD(params, lr=LEARNING_RATES["SGD"]) if optimizer_name == "SGD" \
-        else Adam(params, lr=LEARNING_RATES["Adam"])
-
-    losses = []
-    t0 = time.time()
-    for epoch in range(epochs):
-        order = rng.permutation(len(X_train))   # shuffle every epoch so batches differ
-        epoch_loss = 0.0
-
-        for start in range(0, len(X_train), batch_size):
-            idx = order[start:start + batch_size]
-            xb, yb = X_train[idx], y_train[idx]
-
-            optimizer.zero_grad()               # clear gradients from the previous batch
-            scores = model(Tensor(xb))          # 1. forward pass
-            loss = cross_entropy(scores, yb)    # 2. how wrong are we?
-            loss.backward()                     # 3. backward pass (chain rule through the whole graph)
-            optimizer.step()                    # 4. nudge every weight
-
-            epoch_loss += float(loss.data) * len(idx)   # weighted, because the last batch is smaller
-
-        losses.append(epoch_loss / len(X_train))
+def train_model(X, y, n_classes, optimizerName="Adam", verbose=True, augment=False):
+    rng = np.random.default_rng(SEED)
+    model = engine.MLP(784, HIDDEN, n_classes, seed=SEED)
+    optimizer = getattr(engine, optimizerName)(model.parameters(), lr=LEARNING_RATES[optimizerName])
+    losses, t0 = [], time.time()
+    for epoch in range(EPOCHS):
+        order, total = rng.permutation(len(X)), 0.0
+        for start in range(0, len(X), BATCH_SIZE):
+            idx = order[start:start + BATCH_SIZE]
+            xb = augment_batch(X[idx], rng) if augment else X[idx]
+            optimizer.zero_grad()
+            loss = engine.cross_entropy(model(xb), y[idx])
+            loss.backward()
+            optimizer.step()
+            total += float(loss.data) * len(idx)
+        losses.append(total / len(X))
         if verbose:
-            print(f"{optimizer_name} epoch {epoch + 1}/{epochs}  loss {losses[-1]:.4f}")
-
+            print(f"{optimizerName} epoch {epoch + 1}/{EPOCHS}  loss {losses[-1]:.4f}")
     return model, losses, time.time() - t0
 
 
-# ============================================================================
-# PREDICTING + METRICS
-# ============================================================================
-def predict(model, X, batch_size=1000):
-    """Class with the biggest score wins. Done in chunks so memory stays small."""
-    preds = []
-    for start in range(0, len(X), batch_size):
-        scores = model(Tensor(X[start:start + batch_size]))
-        preds.append(scores.data.argmax(axis=1))
-    return np.concatenate(preds)
+def predict(model, X):
+    return model.predict(X)
 
 
-def evaluate(y_true, y_pred, name, train_time):
-    """One row in EXACTLY the format results_table.py expects (same columns as the other models)."""
-    acc = accuracy_score(y_true, y_pred)
-    p, r, f1, _ = precision_recall_fscore_support(y_true, y_pred, average="macro", zero_division=0)
-    return {"model": name, "accuracy": round(acc, 4), "precision": round(p, 4),
-            "recall": round(r, 4), "f1": round(f1, 4), "train_time_s": round(train_time, 1)}
+CLASSES = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+REPORT_DIR = ROOT / "report"
 
 
-def page_level_accuracy(meta_test, y_pred, y_true):
-    """
-    Writer identification at PAGE level (proposal, section 6):
-    every character on a page votes for a writer, the most-voted writer
-    becomes the prediction for the whole page. Voting cancels out single
-    wrong characters, so this is usually much higher than character accuracy.
-    """
-    df = meta_test.copy()
-    df["pred"], df["true"] = y_pred, y_true
-    correct = 0
-    pages = df.groupby("page")
-    for _, g in pages:
-        voted = np.bincount(g["pred"]).argmax()      # most common prediction on this page
-        correct += int(voted == g["true"].iloc[0])   # all chars on a page have the same true writer
-    return correct / pages.ngroups
-
-
-# ============================================================================
-# PLOTS (they go into the final report)
-# ============================================================================
-def plot_losses(all_losses, task):
-    plt.figure()
-    for name, losses in all_losses.items():
-        plt.plot(range(1, len(losses) + 1), losses, label=name)
-    plt.xlabel("epoch"); plt.ylabel("training loss"); plt.legend()
-    plt.title(f"Our MLP on {task}")
-    plt.savefig(REPORT_DIR / f"our_loss_{task}.png", dpi=120)
-    plt.close()
-
-
-def plot_confusion(y_true, y_pred, class_names, task, title):
-    """Rows = true class, columns = predicted. Bright off-diagonal cells = mix-ups (0 vs O, 1 vs I ...)."""
-    cm = confusion_matrix(y_true, y_pred, labels=range(len(class_names)))
-    plt.figure(figsize=(8, 7))
-    plt.imshow(cm, cmap="Blues")
-    plt.xticks(range(len(class_names)), class_names, rotation=90, fontsize=7)
-    plt.yticks(range(len(class_names)), class_names, fontsize=7)
-    plt.xlabel("predicted"); plt.ylabel("true"); plt.title(title)
-    plt.colorbar()
-    plt.tight_layout()
-    plt.savefig(REPORT_DIR / f"our_confusion_{task}.png", dpi=120)
-    plt.close()
-
-
-# ============================================================================
-# MAIN
-# ============================================================================
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--task", default="mnist", choices=["mnist", "chars", "writers"])
-    parser.add_argument("--optimizer", default="both", choices=["sgd", "adam", "both"])
-    parser.add_argument("--epochs", type=int, default=EPOCHS)
-    args = parser.parse_args()
-
+def run_task(task, Xtr, ytr, Xte, yte, n_classes, augment=False):
+    # trains with SGD and Adam, saves our_mlp_<task>.csv, our_loss_<task>.png, our_confusion_<task>.png
     REPORT_DIR.mkdir(exist_ok=True)
-    Xtr, ytr, Xte, yte, info = get_task_data(args.task)
-    print(f"task={args.task}  train {Xtr.shape}  test {Xte.shape}  classes {info['num_classes']}")
+    rows, losses, preds = [], {}, {}
+    for name in ["SGD", "Adam"]:
+        model, losses[name], seconds = train_model(Xtr, ytr, n_classes, name, augment=augment)
+        preds[name] = predict(model, Xte)
+        p, r, f1, _ = precision_recall_fscore_support(yte, preds[name], average="macro", zero_division=0)
+        rows.append({"model": f"Our MLP ({name})", "accuracy": round(accuracy_score(yte, preds[name]), 4),
+                     "precision": round(p, 4), "recall": round(r, 4), "f1": round(f1, 4),
+                     "train_time_s": round(seconds, 1)})
+    table = pd.DataFrame(rows)
+    table.to_csv(REPORT_DIR / f"our_mlp_{task}.csv", index=False)
+    print(table.to_string(index=False))
 
-    optimizers = ["SGD", "Adam"] if args.optimizer == "both" else [args.optimizer.upper() if args.optimizer == "sgd" else "Adam"]
+    plt.figure()
+    for name, values in losses.items():
+        plt.plot(range(1, EPOCHS + 1), values, label=name)
+    plt.xlabel("epoch"); plt.ylabel("training loss"); plt.title(f"Our MLP ({task})"); plt.legend()
+    plt.savefig(REPORT_DIR / f"our_loss_{task}.png", dpi=120); plt.close()
 
-    rows, all_losses, best = [], {}, None
-    for opt in optimizers:
-        model, losses, t = train_model(Xtr, ytr, info["num_classes"], opt, epochs=args.epochs)
-        pred = predict(model, Xte)
-        row = evaluate(yte, pred, f"Our MLP ({opt})", t)
-        rows.append(row)
-        all_losses[opt] = losses
-        print(row)
+    cm = confusion_matrix(yte, preds["Adam"], labels=range(n_classes))
+    plt.figure(figsize=(9, 8)); plt.imshow(cm, cmap="Blues"); plt.colorbar()
+    plt.xticks(range(n_classes), CLASSES[:n_classes]); plt.yticks(range(n_classes), CLASSES[:n_classes])
+    plt.xlabel("predicted"); plt.ylabel("true"); plt.title(f"Our MLP, Adam ({task})")
+    plt.tight_layout(); plt.savefig(REPORT_DIR / f"our_confusion_{task}.png", dpi=120); plt.close()
 
-        # writer task: also report the page-voting accuracy
-        if args.task == "writers" and info["meta_test"] is not None:
-            print(f"{opt} page-level writer accuracy: {page_level_accuracy(info['meta_test'], pred, yte):.4f}")
 
-        if best is None or row["accuracy"] > best[0]:
-            best = (row["accuracy"], pred, opt)
+if __name__ == "__main__":
+    run_task("mnist", *load_mnist(), 10)       # no augmentation: same data as the other models
 
-    results = pd.DataFrame(rows)
-    print("\n", results.to_string(index=False))
-    results.to_csv(REPORT_DIR / f"our_mlp_{args.task}.csv", index=False)   # results_table.py picks this up
-    plot_losses(all_losses, args.task)
-    plot_confusion(yte, best[1], info["class_names"], args.task, f"Our MLP ({best[2]}) - {args.task}")
+    # letters + digits from our own pages
+    try:
+        X, meta = load_own_data()
+    except FileNotFoundError as e:
+        print("letters skipped:", e)
+    else:
+        writers = sorted(meta["writer"].unique())
+        if len(writers) < 2:
+            print("letters skipped: need good pages from at least 2 writers")
+        else:
+            test = (meta["writer"] == writers[-1]).to_numpy()    # a writer the model never sees
+            y = meta["y_char"].to_numpy()
+            print(f"letters: testing on unseen writer {writers[-1]}")
+            run_task("chars", X[~test], y[~test], X[test], y[test], len(CLASSES), augment=True)
