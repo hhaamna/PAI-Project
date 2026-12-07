@@ -1,6 +1,7 @@
 experiment,accuracy
 MNIST -> MNIST test,0.9525
-MNIST -> classmates,1.0
-generalization drop,-0.0475
+MNIST -> classmates,0.9286
+generalization drop,0.0239
 MNIST (deskew + augment) -> MNIST test,0.97
 MNIST (deskew + augment) -> classmates,1.0
+MNIST + classmates mix -> unseen writers,1.0

@@ -278,14 +278,21 @@ if __name__ == "__main__":
     allImages, allTables, badPages = [], [], []
     for page in pages:
         print("\n=====", page, "=====")
-        try:
-            images, table = process_page(page, debugDir)
-            allImages.append(images)
-            allTables.append(table)
-        except (ValueError, FileNotFoundError) as e:
-            # a bad page is logged and skipped, never guessed (as promised in the proposal)
-            print("BAD PAGE:", page, "->", e)
-            badPages.append({"page": page, "reason": str(e)})
+        done, firstError = False, None
+        for mode in ["auto", "dark", "colour"]:
+            INK = mode
+            try:
+                images, table = process_page(page, debugDir)
+                allImages.append(images)
+                allTables.append(table)
+                print("GOOD PAGE:", page, "-> ink mode", mode)
+                done = True
+                break
+            except (ValueError, FileNotFoundError) as e:
+                firstError = firstError or str(e)
+        if not done:
+            print("BAD PAGE:", page, "->", firstError)
+            badPages.append({"page": page, "reason": firstError})
 
     # each page gets its own files so running another page doesnt erase the previous one
     # all pages are merged, so nothing gets erased:

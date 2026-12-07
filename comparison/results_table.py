@@ -42,7 +42,7 @@ def build_table():
 def draw_charts(table):
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 4.5))
 
-    ax1.barh(table["model"], table["accuracy"])
+    ax1.barh(table["model"], table["accuracy"], color="rebeccapurple")
     ax1.set_xlabel("test accuracy")
     ax1.set_title(f"Accuracy ({TASK})")
     ax1.invert_yaxis()          # best model on top
@@ -50,7 +50,7 @@ def draw_charts(table):
     for i, v in enumerate(table["accuracy"]):
         ax1.text(v, i, f" {v:.3f}", va="center")
 
-    ax2.barh(table["model"], table["train_time_s"], color="tab:orange")
+    ax2.barh(table["model"], table["train_time_s"], color="pink")
     ax2.set_xlabel("training time (seconds)")
     ax2.set_title("Training time")
     ax2.invert_yaxis()
