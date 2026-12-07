@@ -68,10 +68,10 @@ def load_mnist(full=False):
 # OUR OWN DATA (classmates' handwriting)
 def load_own_data(processed_dir=PROCESSED_DIR):
     """
-    process.py saves, for every page:
-        <page>_images.npy      (n_chars, 28, 28) floats 0-1
-        <page>_metadata.csv    columns: writer, page, position, label
-    We glue ALL pages together.
+    preprocess.py now saves ONE merged pair of files for all the pages:
+        images.npy      (n_chars, 28, 28) floats 0-1
+        metadata.csv    columns: writer, page, position, label     (row i = image i)
+    (The old per-page files <page>_images.npy / <page>_metadata.csv are still understood, as a fallback.)
 
     Returns:
         X    (N, 784) float32
@@ -79,21 +79,28 @@ def load_own_data(processed_dir=PROCESSED_DIR):
              column "y_char" = class index 0..35 of the character label
     """
     processed_dir = Path(processed_dir)
-    meta_files = sorted(processed_dir.glob("*_metadata.csv"))
-    if not meta_files:
-        raise FileNotFoundError(f"no *_metadata.csv in {processed_dir}. Run process.py on some pages first.")
+
+    # NOTE (added): the old code only looked for *_metadata.csv, which does NOT match the merged
+    # "metadata.csv" that the updated preprocess.py writes, so it always said "no metadata found".
+    merged_images, merged_meta = processed_dir / "images.npy", processed_dir / "metadata.csv"
+    if merged_images.exists() and merged_meta.exists():
+        pairs = [(merged_images, merged_meta)]
+    else:
+        pairs = [(processed_dir / mf.name.replace("_metadata.csv", "_images.npy"), mf)
+                 for mf in sorted(processed_dir.glob("*_metadata.csv"))]
+    if not pairs:
+        raise FileNotFoundError(f"no images.npy / metadata.csv in {processed_dir}. Run preprocess.py on some pages first.")
 
     all_images, all_meta = [], []
-    for mf in meta_files:
-        page = mf.name.replace("_metadata.csv", "")
-        images = np.load(processed_dir / f"{page}_images.npy")
+    for img_file, mf in pairs:
+        images = np.load(img_file)
 
         # dtype=str matters: otherwise pandas turns the label "5" into the number 5
         meta = pd.read_csv(mf, dtype={"writer": str, "page": str, "label": str}, keep_default_na=False)
 
         # safety check: one metadata row per image, else labels would be misaligned
         if len(images) != len(meta):
-            raise ValueError(f"{page}: {len(images)} images but {len(meta)} metadata rows")
+            raise ValueError(f"{mf.name}: {len(images)} images but {len(meta)} metadata rows")
 
         all_images.append(images)
         all_meta.append(meta)

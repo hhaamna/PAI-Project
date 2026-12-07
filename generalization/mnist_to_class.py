@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "training"))        # so we can reuse the training code, not copy it
 
-from load_data import load_mnist, load_own_data, split_by_writer
+from load_data import load_mnist, load_own_data, split_by_writer  # ignore
 from train import train_model, predict, EPOCHS    # SAME training loop as everywhere else
 
 REPORT_DIR = ROOT / "report"
