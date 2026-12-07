@@ -1,0 +1,3 @@
+model,accuracy,precision,recall,f1,train_time_s
+Our MLP (SGD),0.949,0.9494,0.9492,0.9492,11.9
+Our MLP (Adam),0.9525,0.9524,0.9529,0.9525,19.7
