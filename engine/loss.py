@@ -1,8 +1,7 @@
 import numpy as np
 from .tensor import Tensor
 
-# ENGINE PART 3: softmax + cross-entropy, fused into one operation
-
+# softmax + cross-entropy
 
 def softmax(logits_data):
     shifted = logits_data - logits_data.max(axis=1, keepdims=True)   # log-sum-exp trick: avoids overflow
