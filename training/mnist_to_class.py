@@ -7,7 +7,7 @@ from load_data import ROOT, load_mnist, load_own_data, deskew
 from train import train_model, predict    # SAME training loop as everywhere else
 
 REPORT_DIR = ROOT / "report"
-OPTIMIZER = "Adam"        # change to "SGD" if you want; just keep it the same in all steps
+OPTIMIZER = "Adam"        # change to "SGD" if you want just keep it the same in all steps
 
 
 def accuracy(model, X, y):
