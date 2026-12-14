@@ -1,1 +1,5 @@
 
+to test on ur data:
+Get-ChildItem test_photos\*.png | ForEach-Object { python training/train.py --predict $_.FullName }
+
+in terminal :)
