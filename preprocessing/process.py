@@ -1,3 +1,4 @@
+import sys
 import cv2
 import numpy as np
 import pandas as pd
@@ -56,20 +57,39 @@ def merge_parts(boxes):
     return boxes
 
 
-def find_image(page):
+TALL_MARKS = "!?()[]{}/\\&%$#@"    # tall punctuation: it shows up as a shape, so count it and throw it away later
+
+
+def straighten(colour):
+    # a tilted photo makes the ruled lines slanted, and then the horizontal line remover misses them
+    grey = cv2.cvtColor(colour, cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(grey, 30, 100)
+    segments = cv2.HoughLinesP(edges, 1, np.pi / 720, 100, minLineLength=colour.shape[1] // 5, maxLineGap=20)
+    if segments is None:
+        return colour
+    angles = [np.degrees(np.arctan2(y2 - y1, x2 - x1)) for x1, y1, x2, y2 in segments.reshape(-1, 4)]
+    angles = [a for a in angles if abs(a) < 10]
+    if not angles or abs(np.median(angles)) < 0.2:
+        return colour
+    h, w = colour.shape[:2]
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), float(np.median(angles)), 1.0)
+    return cv2.warpAffine(colour, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
+def find_image(page, inDir="raw_data"):
     for ext in (".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"):
-        path = dataDir / "raw_data" / f"{page}{ext}"
+        path = dataDir / inDir / f"{page}{ext}"
         if path.exists():
             return path
-    return dataDir / "raw_data" / f"{page}.png"
+    return dataDir / inDir / f"{page}.png"
 
 
-def process_page(page, debugDir):
+def process_page(page, debugDir, inDir="raw_data"):
     # returns (images, table) for one page, or raises ValueError / FileNotFoundError if the page is bad
     writer = page.split("_")[0]    # sara_1 -> sara
 
     # imread loads it as a numpy array (no extra conversion needed)
-    colour = cv2.imread(str(find_image(page)))   # colour (BGR) because blue ink vs grey lines needs the colour
+    colour = cv2.imread(str(find_image(page, inDir)))   # colour (BGR) because blue ink vs grey lines needs the colour
 
     if colour is None:
         raise FileNotFoundError("Could not read the image, check the path")
@@ -89,6 +109,8 @@ def process_page(page, debugDir):
     if colour.shape[1] > 1600:
         scale = 1600 / colour.shape[1]
         colour = cv2.resize(colour, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+
+    colour = straighten(colour)
 
     # now thresholding
     # we do cleaning ---> ink / no ink per pixel so we can find the shape
@@ -171,9 +193,9 @@ def process_page(page, debugDir):
     # Put the lines top to bottom.   (compare against the line's average height and not be y and x)
 
     # the typed text (labels)
-    textPath = dataDir / "raw_data" / f"{page}.txt"
+    textPath = dataDir / inDir / f"{page}.txt"
 
-    text = "".join(c for c in textPath.read_text(encoding="utf-8").upper() if c.isascii() and c.isalnum())  # keeps letter (UC) and digits only
+    text = "".join(c for c in textPath.read_text(encoding="utf-8").upper() if c.isascii() and (c.isalnum() or c in TALL_MARKS))  # letters, digits, tall marks
     print("shapes:", len(boxes), "| characters in text:", len(text))  # total shapes (boxes) and text
 
     if len(boxes) != len(text):
@@ -208,6 +230,11 @@ def process_page(page, debugDir):
     cv2.imwrite(str(debugDir / f"{page}_order.png"), shown)     # NOTE (added): check this image for every page
     show("order", shown)
 
+
+    # tall marks have done their job (keeping the order right), now drop them
+    keep = [i for i, c in enumerate(text) if c.isalnum()]
+    boxes = [boxes[i] for i in keep]
+    text = "".join(text[i] for i in keep)
 
     # now cropping each box to 28x28, attaching the label, saving
 
@@ -264,13 +291,17 @@ def process_page(page, debugDir):
 
 
 if __name__ == "__main__":
-    outDir = dataDir / "processed"
+    # python process.py        -> data/raw_data  -> data/processed
+    # python process.py test   -> data/test      -> data/processed_test
+    testRun = sys.argv[1:] == ["test"]
+    inDir = "test" if testRun else "raw_data"
+    outDir = dataDir / ("processed_test" if testRun else "processed")
     debugDir = outDir / "debug"
     debugDir.mkdir(parents=True, exist_ok=True)
 
     # which pages to run
     if PAGE is None:
-        pages = sorted({p.stem for p in (dataDir / "raw_data").iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg")})
+        pages = sorted({p.stem for p in (dataDir / inDir).iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg")})
     else:
         pages = [PAGE]
     print("pages to process:", pages)
@@ -282,7 +313,7 @@ if __name__ == "__main__":
         for mode in ["auto", "dark", "colour"]:
             INK = mode
             try:
-                images, table = process_page(page, debugDir)
+                images, table = process_page(page, debugDir, inDir)
                 allImages.append(images)
                 allTables.append(table)
                 print("GOOD PAGE:", page, "-> ink mode", mode)
@@ -300,6 +331,9 @@ if __name__ == "__main__":
     if allImages:
         np.save(outDir / "images.npy", np.concatenate(allImages))
         pd.concat(allTables, ignore_index=True).to_csv(outDir / "metadata.csv", index=False)
+    else:   # nothing passed: remove old results so training cannot silently use them
+        (outDir / "images.npy").unlink(missing_ok=True)
+        (outDir / "metadata.csv").unlink(missing_ok=True)
     pd.DataFrame(badPages, columns=["page", "reason"]).to_csv(outDir / "bad_pages.csv", index=False)
     print(f"\ndone: {len(allImages)} good pages, {len(badPages)} bad pages")
 
